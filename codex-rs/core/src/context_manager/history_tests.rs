@@ -1751,3 +1751,110 @@ fn text_only_items_unchanged() {
 
     assert_eq!(estimated, raw_len);
 }
+
+// Tests for TrackedTurnContext (issue #14772 fix)
+use super::TrackedTurnContext;
+use codex_protocol::protocol::TurnContextItem;
+
+fn create_test_turn_context_item(model: &str) -> TurnContextItem {
+    TurnContextItem {
+        cwd: std::path::PathBuf::from("/test"),
+        shell: codex_protocol::protocol::Shell::System,
+        current_date: Some("2026-03-16".to_string()),
+        timezone: Some("UTC".to_string()),
+        network: None,
+        subagents: None,
+        model: model.to_string(),
+        approval_policy: codex_protocol::protocol::AskForApproval::Never,
+        sandbox_policy: codex_protocol::protocol::SandboxPolicy::new_read_only_policy(),
+        windows_sandbox_level: None,
+        realtime_active: None,
+        reasoning_included: false,
+    }
+}
+
+#[test]
+fn tracked_turn_context_default() {
+    let ctx = TrackedTurnContext::default();
+    assert!(ctx.latest_turn_context_item().is_none());
+    assert!(ctx.reference_context_item().is_none());
+}
+
+#[test]
+fn tracked_turn_context_record_regular_turn() {
+    let mut ctx = TrackedTurnContext::default();
+    let item = create_test_turn_context_item("gpt-5.1");
+
+    ctx.record_regular_turn_context(item.clone());
+
+    assert_eq!(ctx.latest_turn_context_item().unwrap().model, "gpt-5.1");
+    assert_eq!(ctx.reference_context_item().unwrap().model, "gpt-5.1");
+}
+
+#[test]
+fn tracked_turn_context_compaction_resets_reference() {
+    let mut ctx = TrackedTurnContext::default();
+    let item = create_test_turn_context_item("gpt-5.1");
+
+    ctx.record_regular_turn_context(item.clone());
+    assert!(ctx.reference_context_item().is_some());
+
+    // Simulate compaction
+    ctx.note_compaction();
+
+    // Reference should be None after compaction
+    assert!(ctx.reference_context_item().is_none());
+
+    // But latest should still be tracked
+    assert!(ctx.latest_turn_context_item().is_some());
+}
+
+#[test]
+fn tracked_turn_context_previous_turn_settings() {
+    let mut ctx = TrackedTurnContext::default();
+    let item = create_test_turn_context_item("gpt-5.2");
+
+    ctx.record_regular_turn_context(item);
+
+    let settings = ctx.previous_turn_settings().unwrap();
+    assert_eq!(settings.model, "gpt-5.2");
+    assert_eq!(settings.realtime_active, None);
+}
+
+#[test]
+fn tracked_turn_context_reset() {
+    let mut ctx = TrackedTurnContext::default();
+    let item = create_test_turn_context_item("gpt-5.1");
+
+    ctx.record_regular_turn_context(item);
+    assert!(ctx.latest_turn_context_item().is_some());
+
+    ctx.reset();
+
+    assert!(ctx.latest_turn_context_item().is_none());
+    assert!(ctx.reference_context_item().is_none());
+}
+
+#[test]
+fn tracked_turn_context_differentiation() {
+    // This test verifies that different turns are properly differentiated
+    // (issue #14772: lack of differentiation on tasks)
+    let mut ctx = TrackedTurnContext::default();
+
+    // First turn
+    let item1 = create_test_turn_context_item("gpt-5.1");
+    ctx.record_regular_turn_context(item1);
+
+    let settings1 = ctx.previous_turn_settings().unwrap();
+    assert_eq!(settings1.model, "gpt-5.1");
+
+    // Second turn with different model
+    let item2 = create_test_turn_context_item("gpt-5.2");
+    ctx.record_regular_turn_context(item2);
+
+    let settings2 = ctx.previous_turn_settings().unwrap();
+    assert_eq!(settings2.model, "gpt-5.2");
+
+    // Verify isolation - each turn should have its own context
+    assert_ne!(settings1.model, settings2.model);
+}
