@@ -57,6 +57,7 @@ pub(crate) use user_shell::execute_user_shell_command;
 
 const GRACEFULL_INTERRUPTION_TIMEOUT_MS: u64 = 100;
 const TURN_ABORTED_INTERRUPTED_GUIDANCE: &str = "The user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed; verify current state before retrying.";
+const TURN_ABORTED_REPLACED_GUIDANCE: &str = "The previous turn was replaced by a new user request. Treat this as a fresh, isolated task. Do not reference or validate the previous context unless explicitly asked.";
 
 fn emit_turn_network_proxy_metric(
     session_telemetry: &SessionTelemetry,
@@ -449,6 +450,24 @@ impl Session {
                 .await;
             // Ensure the marker is durably visible before emitting TurnAborted: some clients
             // synchronously re-read the rollout on receipt of the abort event.
+            self.flush_rollout().await;
+        } else if reason == TurnAbortReason::Replaced {
+            // Add guidance that the previous turn was replaced by a new user request
+            let marker = ResponseItem::Message {
+                id: None,
+                role: "user".to_string(),
+                content: vec![ContentItem::InputText {
+                    text: format!(
+                        "{TURN_ABORTED_OPEN_TAG}\n{TURN_ABORTED_REPLACED_GUIDANCE}\n</turn_aborted>"
+                    ),
+                }],
+                end_turn: None,
+                phase: None,
+            };
+            self.record_into_history(std::slice::from_ref(&marker), task.turn_context.as_ref())
+                .await;
+            self.persist_rollout_items(&[RolloutItem::ResponseItem(marker)])
+                .await;
             self.flush_rollout().await;
         }
 
